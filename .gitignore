@@ -1,0 +1,4 @@
+/scansnap-api
+/bin/
+.env
+handoff.md
