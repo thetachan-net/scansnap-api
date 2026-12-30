@@ -1,18 +1,23 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
 	"scansnap-api/internal/config"
+	"scansnap-api/internal/httperr"
 	"scansnap-api/internal/scanner"
 )
 
@@ -28,6 +33,29 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func handleHealth(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, healthResponse{Status: "ok"})
+}
+
+func decodeScanRequest(w http.ResponseWriter, r *http.Request) (*scanner.ScanRequest, *httperr.AppError) {
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		return nil, httperr.BadRequest(fmt.Sprintf("failed to read request body: %v", err))
+	}
+	if len(bytes.TrimSpace(body)) == 0 {
+		return &scanner.ScanRequest{}, nil
+	}
+
+	var req scanner.ScanRequest
+	dec := json.NewDecoder(bytes.NewReader(body))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		return nil, httperr.BadRequest(fmt.Sprintf("invalid JSON body: %v", err))
+	}
+	var extra any
+	if err := dec.Decode(&extra); err != io.EOF {
+		return nil, httperr.BadRequest("invalid JSON body: unexpected trailing data")
+	}
+	return &req, nil
 }
 
 func main() {
@@ -64,6 +92,25 @@ func main() {
 			return
 		}
 		writeJSON(w, http.StatusOK, resp)
+	})
+	mux.HandleFunc("POST /scan", func(w http.ResponseWriter, r *http.Request) {
+		req, appErr := decodeScanRequest(w, r)
+		if appErr != nil {
+			appErr.WriteJSON(w)
+			return
+		}
+		res, appErr := svc.Scan(r.Context(), req)
+		if appErr != nil {
+			appErr.WriteJSON(w)
+			return
+		}
+		// Step 5 returns raw first-page PNM; Step 6 adds PDF/PNG/JPEG/ZIP conversion.
+		w.Header().Set("Content-Type", "image/x-portable-anymap")
+		w.Header().Set("X-Scan-Source", res.Source)
+		w.Header().Set("X-Scan-Pages", strconv.Itoa(len(res.Pages)))
+		w.Header().Set("X-Scan-Duration-Ms", strconv.FormatInt(res.DurationMs, 10))
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(res.Pages[0])
 	})
 
 	handler := cfg.AllowedCIDRs.Middleware(mux)
