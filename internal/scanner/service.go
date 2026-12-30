@@ -84,36 +84,15 @@ func (s *Service) Status(ctx context.Context) StatusResponse {
 	}
 	defer s.mu.Unlock()
 
-	device, appErr := s.resolveDevice(ctx)
+	device, opts, appErr := s.readOptionsWithRetry(ctx)
 	if appErr != nil {
-		if appErr.Status == 404 {
-			s.setLastDevice("")
-			return StatusResponse{
-				Connected: boolPtr(false),
-				Device:    nil,
-				Busy:      false,
-				Sensors:   nil,
-				Message:   appErr.Message,
-			}
-		}
 		var devPtr *string
-		if last := s.getLastDevice(); last != "" {
-			devPtr = strPtr(last)
+		if appErr.Status != 404 && device != "" {
+			devPtr = strPtr(device)
 		}
 		return StatusResponse{
 			Connected: boolPtr(false),
 			Device:    devPtr,
-			Busy:      false,
-			Sensors:   nil,
-			Message:   appErr.Message,
-		}
-	}
-
-	opts, appErr := s.readOptions(ctx, device)
-	if appErr != nil {
-		return StatusResponse{
-			Connected: boolPtr(false),
-			Device:    strPtr(device),
 			Busy:      false,
 			Sensors:   nil,
 			Message:   appErr.Message,
@@ -134,11 +113,8 @@ func (s *Service) Options(ctx context.Context) (*OptionsResponse, *httperr.AppEr
 	}
 	defer s.mu.Unlock()
 
-	device, appErr := s.resolveDevice(ctx)
-	if appErr != nil {
-		return nil, appErr
-	}
-	return s.readOptions(ctx, device)
+	_, opts, appErr := s.readOptionsWithRetry(ctx)
+	return opts, appErr
 }
 
 func (s *Service) Scan(ctx context.Context, req *ScanRequest) (*ScanResult, *httperr.AppError) {
@@ -162,13 +138,11 @@ func (s *Service) Scan(ctx context.Context, req *ScanRequest) (*ScanResult, *htt
 	defer s.mu.Unlock()
 
 	started := time.Now()
-	device, appErr := s.resolveDevice(ctx)
-	if appErr != nil {
-		return nil, appErr
-	}
-
+	var device string
+	var fromCache bool
 	if needsSensors {
-		opts, appErr := s.readOptions(ctx, device)
+		var opts *OptionsResponse
+		device, opts, appErr = s.readOptionsWithRetry(ctx)
 		if appErr != nil {
 			return nil, appErr
 		}
@@ -176,8 +150,48 @@ func (s *Service) Scan(ctx context.Context, req *ScanRequest) (*ScanResult, *htt
 		if appErr != nil {
 			return nil, appErr
 		}
+	} else {
+		device, fromCache, appErr = s.resolveDeviceCached(ctx)
+		if appErr != nil {
+			return nil, appErr
+		}
 	}
 
+	pages, appErr := s.executeScan(ctx, device, source, req, geom)
+	if appErr != nil && appErr.Status == 404 && fromCache {
+		// Cached device disappeared or re-enumerated; re-discover once.
+		s.setLastDevice("")
+		device, appErr = s.discoverDevice(ctx)
+		if appErr != nil {
+			return nil, appErr
+		}
+		pages, appErr = s.executeScan(ctx, device, source, req, geom)
+	}
+	if appErr != nil {
+		return nil, appErr
+	}
+
+	durationMs := time.Since(started).Milliseconds()
+	slog.Info("scan completed",
+		"device", device,
+		"source", source,
+		"pages", len(pages),
+		"duration_ms", durationMs,
+	)
+
+	return &ScanResult{
+		Source:     source,
+		Pages:      pages,
+		DurationMs: durationMs,
+	}, nil
+}
+
+func (s *Service) executeScan(
+	ctx context.Context,
+	device, source string,
+	req *ScanRequest,
+	geom EffectiveGeometry,
+) ([][]byte, *httperr.AppError) {
 	tmpDir, err := os.MkdirTemp("", "scansnap-*")
 	if err != nil {
 		return nil, httperr.Internal(fmt.Sprintf("failed to create temp dir: %v", err))
@@ -212,20 +226,7 @@ func (s *Service) Scan(ctx context.Context, req *ScanRequest) (*ScanResult, *htt
 		}
 		pages = append(pages, data)
 	}
-
-	durationMs := time.Since(started).Milliseconds()
-	slog.Info("scan completed",
-		"device", device,
-		"source", source,
-		"pages", len(pages),
-		"duration_ms", durationMs,
-	)
-
-	return &ScanResult{
-		Source:     source,
-		Pages:      pages,
-		DurationMs: durationMs,
-	}, nil
+	return pages, nil
 }
 
 func collectBatchPages(dir string) ([]string, error) {
@@ -247,11 +248,18 @@ func collectBatchPages(dir string) ([]string, error) {
 	return paths, nil
 }
 
-func (s *Service) resolveDevice(ctx context.Context) (string, *httperr.AppError) {
+func (s *Service) resolveDeviceCached(ctx context.Context) (string, bool, *httperr.AppError) {
 	if s.deviceName != "" {
-		return s.deviceName, nil
+		return s.deviceName, false, nil
 	}
+	if cached := s.getLastDevice(); cached != "" {
+		return cached, true, nil
+	}
+	device, appErr := s.discoverDevice(ctx)
+	return device, false, appErr
+}
 
+func (s *Service) discoverDevice(ctx context.Context) (string, *httperr.AppError) {
 	out, err := s.exec.Run(ctx, []string{"-f", "%d\n"}, s.statusTimeout)
 	if err != nil {
 		return "", toAppError(err)
@@ -266,6 +274,24 @@ func (s *Service) resolveDevice(ctx context.Context) (string, *httperr.AppError)
 	}
 	s.setLastDevice(device)
 	return device, nil
+}
+
+func (s *Service) readOptionsWithRetry(ctx context.Context) (string, *OptionsResponse, *httperr.AppError) {
+	device, fromCache, appErr := s.resolveDeviceCached(ctx)
+	if appErr != nil {
+		return "", nil, appErr
+	}
+	opts, appErr := s.readOptions(ctx, device)
+	if appErr != nil && appErr.Status == 404 && fromCache {
+		// Cached device disappeared or re-enumerated; re-discover once.
+		s.setLastDevice("")
+		device, appErr = s.discoverDevice(ctx)
+		if appErr != nil {
+			return "", nil, appErr
+		}
+		opts, appErr = s.readOptions(ctx, device)
+	}
+	return device, opts, appErr
 }
 
 func (s *Service) readOptions(ctx context.Context, device string) (*OptionsResponse, *httperr.AppError) {

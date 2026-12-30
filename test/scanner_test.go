@@ -212,3 +212,52 @@ func TestServiceNotFoundAndBusyConflict(t *testing.T) {
 	close(release)
 	<-done
 }
+
+type cachingMockExecutor struct {
+	listCalls  int
+	staleOnce  bool
+	listDevice string
+}
+
+func (m *cachingMockExecutor) Run(_ context.Context, args []string, _ time.Duration) (scanner.CommandOutput, error) {
+	if len(args) > 0 && args[0] == "-f" {
+		m.listCalls++
+		return scanner.CommandOutput{ExitCode: 0, Stdout: m.listDevice + "\n"}, nil
+	}
+	if slices.Contains(args, "-A") {
+		if m.staleOnce {
+			m.staleOnce = false
+			return scanner.CommandOutput{
+				ExitCode: 1,
+				Stderr:   "scanimage: open of device 'fujitsu:old' failed: Invalid argument",
+			}, nil
+		}
+		return scanner.CommandOutput{ExitCode: 0, Stdout: sampleScanimageOptions}, nil
+	}
+	return scanner.CommandOutput{}, nil
+}
+
+func TestServiceCachesDeviceAndRediscoversOnNotFound(t *testing.T) {
+	exec := &cachingMockExecutor{listDevice: "fujitsu:ScanSnap iX1300:1234567"}
+	svc := scanner.NewService(exec, "", "fujitsu:", 5*time.Second, 30*time.Second, 500)
+
+	if _, err := svc.Options(context.Background()); err != nil {
+		t.Fatalf("first Options failed: %v", err)
+	}
+	if _, err := svc.Options(context.Background()); err != nil {
+		t.Fatalf("second Options failed: %v", err)
+	}
+	if exec.listCalls != 1 {
+		t.Fatalf("expected device list to be cached (1 call), got %d", exec.listCalls)
+	}
+
+	exec.staleOnce = true
+	exec.listDevice = "fujitsu:ScanSnap iX1300:9999999"
+	opts, err := svc.Options(context.Background())
+	if err != nil {
+		t.Fatalf("Options after stale cache failed: %v", err)
+	}
+	if exec.listCalls != 2 || opts.Device != "fujitsu:ScanSnap iX1300:9999999" {
+		t.Fatalf("expected re-discovery to new device, listCalls=%d device=%q", exec.listCalls, opts.Device)
+	}
+}
