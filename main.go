@@ -13,15 +13,21 @@ import (
 	"time"
 
 	"scansnap-api/internal/config"
+	"scansnap-api/internal/scanner"
 )
 
 type healthResponse struct {
 	Status string `json:"status"`
 }
 
-func handleHealth(w http.ResponseWriter, _ *http.Request) {
+func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(healthResponse{Status: "ok"})
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func handleHealth(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, healthResponse{Status: "ok"})
 }
 
 func main() {
@@ -36,8 +42,29 @@ func main() {
 	}))
 	slog.SetDefault(logger)
 
+	runner := scanner.NewExecRunner(cfg.ScanimageBin)
+	svc := scanner.NewService(
+		runner,
+		cfg.DeviceName,
+		cfg.DevicePrefix,
+		cfg.StatusTimeout,
+		cfg.ScanTimeout,
+		cfg.MaxPagesLimit,
+	)
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", handleHealth)
+	mux.HandleFunc("GET /status", func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, svc.Status(r.Context()))
+	})
+	mux.HandleFunc("GET /options", func(w http.ResponseWriter, r *http.Request) {
+		resp, appErr := svc.Options(r.Context())
+		if appErr != nil {
+			appErr.WriteJSON(w)
+			return
+		}
+		writeJSON(w, http.StatusOK, resp)
+	})
 
 	handler := cfg.AllowedCIDRs.Middleware(mux)
 
