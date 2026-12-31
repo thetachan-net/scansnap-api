@@ -280,11 +280,12 @@ func BuildScanArgs(device, source string, req *ScanRequest, geom EffectiveGeomet
 	if req.Threshold != nil {
 		args = append(args, "--threshold", strconv.Itoa(*req.Threshold))
 	}
+	// GNU getopt_long requires `=` for optional-argument flags (including bool options) in scanimage.
 	if req.RIF != nil {
 		if *req.RIF {
-			args = append(args, "--rif", "yes")
+			args = append(args, "--rif=yes")
 		} else {
-			args = append(args, "--rif", "no")
+			args = append(args, "--rif=no")
 		}
 	}
 	if req.Emphasis != nil {
@@ -295,16 +296,16 @@ func BuildScanArgs(device, source string, req *ScanRequest, geom EffectiveGeomet
 	}
 	if req.SwDeskew != nil {
 		if *req.SwDeskew {
-			args = append(args, "--swdeskew", "yes")
+			args = append(args, "--swdeskew=yes")
 		} else {
-			args = append(args, "--swdeskew", "no")
+			args = append(args, "--swdeskew=no")
 		}
 	}
 	if req.SwCrop != nil {
 		if *req.SwCrop {
-			args = append(args, "--swcrop", "yes")
+			args = append(args, "--swcrop=yes")
 		} else {
-			args = append(args, "--swcrop", "no")
+			args = append(args, "--swcrop=no")
 		}
 	}
 	if req.SwSkip != nil {
@@ -333,9 +334,9 @@ func BuildScanArgs(device, source string, req *ScanRequest, geom EffectiveGeomet
 	}
 	if req.ALD != nil {
 		if *req.ALD {
-			args = append(args, "--ald", "yes")
+			args = append(args, "--ald=yes")
 		} else {
-			args = append(args, "--ald", "no")
+			args = append(args, "--ald=no")
 		}
 	}
 

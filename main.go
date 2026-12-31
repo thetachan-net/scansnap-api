@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"scansnap-api/internal/config"
+	"scansnap-api/internal/convert"
 	"scansnap-api/internal/httperr"
 	"scansnap-api/internal/scanner"
 )
@@ -104,13 +105,28 @@ func main() {
 			appErr.WriteJSON(w)
 			return
 		}
-		// Step 5 returns raw first-page PNM; Step 6 adds PDF/PNG/JPEG/ZIP conversion.
-		w.Header().Set("Content-Type", "image/x-portable-anymap")
+		out, err := convert.EncodePages(
+			res.Pages,
+			req.EffectiveFormat(),
+			req.EffectiveResolution(),
+			req.EffectiveJPEGQuality(),
+			req.PDFLossless,
+		)
+		if err != nil {
+			httperr.Internal(fmt.Sprintf("failed to encode output: %v", err)).WriteJSON(w)
+			return
+		}
+		disposition := fmt.Sprintf("attachment; filename=%q", out.Filename)
+		if out.Inline {
+			disposition = fmt.Sprintf("inline; filename=%q", out.Filename)
+		}
+		w.Header().Set("Content-Type", out.ContentType)
+		w.Header().Set("Content-Disposition", disposition)
 		w.Header().Set("X-Scan-Source", res.Source)
 		w.Header().Set("X-Scan-Pages", strconv.Itoa(len(res.Pages)))
 		w.Header().Set("X-Scan-Duration-Ms", strconv.FormatInt(res.DurationMs, 10))
 		w.WriteHeader(http.StatusOK)
-		_, _ = w.Write(res.Pages[0])
+		_, _ = w.Write(out.Bytes)
 	})
 
 	handler := cfg.AllowedCIDRs.Middleware(mux)
