@@ -1,0 +1,419 @@
+openapi: 3.1.0
+info:
+  title: ScanSnap iX1300 Scan API
+  version: 0.1.0
+  description: |
+    PFU ScanSnap iX1300 (USB / sane-fujitsu) を scanimage 経由で制御する同期 REST API。
+    - アプリ認証なし。送信元 IP が ALLOWED_CIDRS 外の場合は 403 Forbidden。
+    - USB スキャナーは排他ロックで直列化され、競合時は 409 Conflict。
+    - POST /scan は PDF / PNG / JPEG / ZIP のバイナリをそのまま返す。
+
+servers:
+  - url: http://127.0.0.1:8090
+    description: Local default (LISTEN_ADDR=[::]:8090)
+
+paths:
+  /health:
+    get:
+      operationId: getHealth
+      summary: 死活確認（USB には触らない）
+      responses:
+        "200":
+          description: 正常稼働中
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/HealthResponse"
+              example:
+                status: ok
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /openapi.yaml:
+    get:
+      operationId: getOpenAPI
+      summary: OpenAPI 3.1 定義ファイル取得
+      responses:
+        "200":
+          description: OpenAPI YAML
+          content:
+            application/yaml:
+              schema:
+                type: string
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /status:
+    get:
+      operationId: getStatus
+      summary: 接続状態・busy フラグ・センサー値取得
+      description: |
+        実行中は USB に触れず HTTP 200（busy: true）を返す。
+        未検出・コマンド失敗時も HTTP 200 のまま connected: false と message を返す。
+      responses:
+        "200":
+          description: 状態取得成功（未接続・実行中を含む）
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/StatusResponse"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+
+  /options:
+    get:
+      operationId: getOptions
+      summary: scanimage -A から取得した対応オプション・センサー一覧
+      responses:
+        "200":
+          description: 取得成功
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OptionsResponse"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "504":
+          $ref: "#/components/responses/Timeout"
+
+  /scan:
+    post:
+      operationId: scanDocuments
+      summary: 同期スキャン実行
+      description: |
+        - ボディ省略／空でも既定値（auto / Color / 300dpi / A4 / pdf）で動作。
+        - ボディ上限 1 MiB。不明フィールド・末尾ゴミデータは 400 Bad Request。
+        - format が png / jpeg で 2 ページ以上になった場合は自動で application/zip（attachment; filename="scan.zip"）を返却。
+        - pdf_lossless: true 時は Color / Gray も PDF に /FlateDecode で可逆埋め込み（Lineart / Halftone は常に 1-bit /FlateDecode）。
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ScanRequest"
+            examples:
+              default:
+                value:
+                  source: auto
+                  paper_size: A4
+                  mode: Color
+                  resolution: 300
+                  format: pdf
+              deskew:
+                value:
+                  source: auto
+                  paper_size: A4
+                  mode: Color
+                  resolution: 300
+                  swdeskew: true
+                  swcrop: true
+                  bgcolor: White
+                  format: pdf
+      responses:
+        "200":
+          description: スキャン成功
+          headers:
+            Content-Disposition:
+              schema:
+                type: string
+              description: inline（PDF / 単体 PNG / 単体 JPEG）または attachment（ZIP）
+              example: 'inline; filename="scan.pdf"'
+            X-Scan-Source:
+              schema:
+                type: string
+                enum:
+                  - ADF Front
+                  - ADF Back
+                  - ADF Duplex
+                  - Card Front
+                  - Card Back
+                  - Card Duplex
+              description: 実際に使用した給紙ソース（auto 解決後）
+            X-Scan-Pages:
+              schema:
+                type: integer
+                minimum: 1
+              description: スキャンページ数
+            X-Scan-Duration-Ms:
+              schema:
+                type: integer
+                minimum: 0
+              description: スキャン所要時間（ミリ秒）
+          content:
+            application/pdf:
+              schema: { type: string, format: binary }
+            image/png:
+              schema: { type: string, format: binary }
+            image/jpeg:
+              schema: { type: string, format: binary }
+            application/zip:
+              schema: { type: string, format: binary }
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "500":
+          $ref: "#/components/responses/InternalError"
+        "504":
+          $ref: "#/components/responses/Timeout"
+
+components:
+  responses:
+    BadRequest:
+      description: パラメータ不正 / 不明フィールド / duplex 矛盾 / 用紙サイズ競合
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    Forbidden:
+      description: ALLOWED_CIDRS 外からのアクセス
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    NotFound:
+      description: スキャナー未検出
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    Conflict:
+      description: ロック中 / 紙なし / カバー開き / 紙詰まり / 重送
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    Timeout:
+      description: scanimage タイムアウト
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+    InternalError:
+      description: scanimage または変換エラー
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/ErrorResponse" }
+
+  schemas:
+    HealthResponse:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          const: ok
+
+    StatusResponse:
+      type: object
+      required: [connected, device, busy, sensors]
+      properties:
+        connected:
+          type: ["boolean", "null"]
+          description: 実行中で直近デバイス不明時は null
+        device:
+          type: ["string", "null"]
+        busy:
+          type: boolean
+        sensors:
+          type: ["object", "null"]
+          additionalProperties:
+            oneOf:
+              - type: boolean
+              - type: integer
+              - type: number
+              - type: string
+        message:
+          type: string
+
+    OptionInfo:
+      type: object
+      required: [name, current, inactive, hardware]
+      properties:
+        name: { type: string }
+        group: { type: string }
+        domain: { type: string }
+        current:
+          oneOf:
+            - type: boolean
+            - type: integer
+            - type: number
+            - type: string
+            - type: "null"
+        inactive: { type: boolean }
+        hardware: { type: boolean }
+        description: { type: string }
+
+    OptionsResponse:
+      type: object
+      required: [device, options, sensors]
+      properties:
+        device: { type: string }
+        options:
+          type: array
+          items: { $ref: "#/components/schemas/OptionInfo" }
+        sensors:
+          type: object
+          additionalProperties:
+            oneOf:
+              - type: boolean
+              - type: integer
+              - type: number
+              - type: string
+
+    ErrorResponse:
+      type: object
+      required: [error, code]
+      properties:
+        error: { type: string }
+        code:
+          type: string
+          enum:
+            - bad_request
+            - forbidden
+            - not_found
+            - conflict
+            - timeout
+            - internal_error
+
+    ScanRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        source:
+          type: string
+          default: auto
+          enum:
+            - auto
+            - ADF
+            - Card
+            - ADF Front
+            - ADF Back
+            - ADF Duplex
+            - Card Front
+            - Card Back
+            - Card Duplex
+          description: 大文字小文字区別なし。空文字は auto（cover-open → card-loaded → page-loaded の順で判定）。
+        duplex:
+          type: boolean
+          default: false
+          description: 片面固定ソースと併用して true にすると 400。
+        mode:
+          type: string
+          default: Color
+          enum: [Lineart, Halftone, Gray, Color]
+          description: 大文字小文字を区別。空文字は Color。
+        resolution:
+          type: ["integer", "null"]
+          default: 300
+          minimum: 50
+          maximum: 600
+        format:
+          type: string
+          default: pdf
+          enum: [pdf, png, jpeg, zip]
+          description: 大文字小文字区別なし。空文字は pdf。
+        paper_size:
+          type: ["string", "null"]
+          default: A4
+          enum: [A4, A5, B5, Letter, null]
+          description: |
+            B5 は JIS B5 (182×257 mm)。省略かつ page_width_mm / page_height_mm 未指定時は A4。
+            明示的 null で --page-width / --page-height を省略。非 null 時は page_width_mm / page_height_mm と併用不可。
+        page_width_mm:
+          type: ["number", "null"]
+          exclusiveMinimum: 0
+          maximum: 219.428
+        page_height_mm:
+          type: ["number", "null"]
+          exclusiveMinimum: 0
+          maximum: 3008.67
+        left_mm:
+          type: ["number", "null"]
+          minimum: 0
+          maximum: 219.428
+        top_mm:
+          type: ["number", "null"]
+          minimum: 0
+          maximum: 3008.67
+        width_mm:
+          type: ["number", "null"]
+          exclusiveMinimum: 0
+          maximum: 219.428
+          description: left_mm + width_mm が用紙幅 + 0.01 mm を超えると 400。
+        height_mm:
+          type: ["number", "null"]
+          exclusiveMinimum: 0
+          maximum: 3008.67
+          description: top_mm + height_mm が用紙高さ + 0.01 mm を超えると 400。
+        jpeg_quality:
+          type: ["integer", "null"]
+          default: 85
+          minimum: 1
+          maximum: 100
+        pdf_lossless:
+          type: boolean
+          default: false
+        brightness:
+          type: ["integer", "null"]
+          minimum: -127
+          maximum: 127
+        contrast:
+          type: ["integer", "null"]
+          minimum: -127
+          maximum: 127
+        emphasis:
+          type: ["integer", "null"]
+          minimum: -128
+          maximum: 127
+        threshold:
+          type: ["integer", "null"]
+          minimum: 0
+          maximum: 255
+        variance:
+          type: ["integer", "null"]
+          minimum: 0
+          maximum: 255
+        swskip:
+          type: ["integer", "null"]
+          minimum: 0
+          maximum: 100
+        swdespeck:
+          type: ["integer", "null"]
+          minimum: 0
+          maximum: 9
+        rif:
+          type: ["boolean", "null"]
+        swdeskew:
+          type: ["boolean", "null"]
+        swcrop:
+          type: ["boolean", "null"]
+        ald:
+          type: ["boolean", "null"]
+        bgcolor:
+          type: ["string", "null"]
+          enum: [Default, White, Black, null]
+        dropoutcolor:
+          type: ["string", "null"]
+          enum: [Default, Red, Green, Blue, null]
+        df_action:
+          type: ["string", "null"]
+          enum: [Default, Continue, Stop, null]
+        overscan:
+          type: ["string", "null"]
+          enum: [Default, Off, On, null]
+        buffermode:
+          type: ["string", "null"]
+          enum: [Default, Off, On, null]
+        prepick:
+          type: ["string", "null"]
+          enum: [Default, Off, On, null]
+        max_pages:
+          type: ["integer", "null"]
+          minimum: 1
+          description: 上限はサーバー設定 MAX_PAGES_LIMIT（既定 500）。

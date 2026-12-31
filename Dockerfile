@@ -6,7 +6,7 @@ ARG TARGETARCH
 WORKDIR /src
 
 COPY go.mod ./
-COPY main.go ./
+COPY main.go openapi.yaml ./
 COPY internal ./internal
 
 RUN CGO_ENABLED=0 GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" go build -trimpath -ldflags="-s -w" -o /out/scansnap-api .

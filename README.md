@@ -19,6 +19,7 @@ PFU ScanSnap iX1300（USB / `sane-fujitsu`）を REST API で制御する **Go�
 | メソッド | パス | 内容 |
 | --- | --- | --- |
 | `GET` | `/health` | 死活確認（USB にはアクセスしません） |
+| `GET` | `/openapi.yaml` | OpenAPI 3.1 定義（バイナリに埋め込み済み） |
 | `GET` | `/status` | 接続状態、`busy` フラグ、センサー値一覧（スキャン実行中は USB に触れず `busy: true` を返却） |
 | `GET` | `/options` | `scanimage -A` で取得した対応オプション・センサー一覧 |
 | `POST` | `/scan` | 同期スキャン実行（PDF / PNG / JPEG / ZIP をバイナリ返却） |

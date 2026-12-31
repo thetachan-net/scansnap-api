@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -22,6 +23,9 @@ import (
 	"scansnap-api/internal/scanner"
 )
 
+//go:embed openapi.yaml
+var openapiYAML []byte
+
 type healthResponse struct {
 	Status string `json:"status"`
 }
@@ -34,6 +38,12 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 
 func handleHealth(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusOK, healthResponse{Status: "ok"})
+}
+
+func handleOpenAPI(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "application/yaml; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(openapiYAML)
 }
 
 func decodeScanRequest(w http.ResponseWriter, r *http.Request) (*scanner.ScanRequest, *httperr.AppError) {
@@ -83,6 +93,7 @@ func main() {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /health", handleHealth)
+	mux.HandleFunc("GET /openapi.yaml", handleOpenAPI)
 	mux.HandleFunc("GET /status", func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, svc.Status(r.Context()))
 	})
