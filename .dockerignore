@@ -1,0 +1,9 @@
+.git
+.env
+handoff.md
+README.md
+test/
+scansnap-api
+/bin/
+*.pnm
+*.pdf

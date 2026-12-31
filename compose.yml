@@ -1,0 +1,27 @@
+services:
+  scansnap-api:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: scansnap-api
+    network_mode: host
+    init: true
+    restart: unless-stopped
+    volumes:
+      - /dev/bus/usb:/dev/bus/usb
+    device_cgroup_rules:
+      - "c 189:* rmw"
+    environment:
+      LISTEN_ADDR: "${LISTEN_ADDR:-[::]:8090}"
+      ALLOWED_CIDRS: "${ALLOWED_CIDRS:-127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10,fd7a:115c:a1e0::/48}"
+      SCAN_TIMEOUT_SECS: "${SCAN_TIMEOUT_SECS:-120}"
+      STATUS_TIMEOUT_SECS: "${STATUS_TIMEOUT_SECS:-15}"
+      DEVICE_PREFIX: "${DEVICE_PREFIX:-fujitsu:}"
+      MAX_PAGES_LIMIT: "${MAX_PAGES_LIMIT:-500}"
+      LOG_LEVEL: "${LOG_LEVEL:-info}"
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8090/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 5s
