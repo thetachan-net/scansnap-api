@@ -1,13 +1,15 @@
 # syntax=docker/dockerfile:1
 
-FROM golang:1.24-trixie AS builder
+FROM --platform=$BUILDPLATFORM golang:1.24-trixie AS builder
+ARG TARGETOS
+ARG TARGETARCH
 WORKDIR /src
 
 COPY go.mod ./
 COPY main.go ./
 COPY internal ./internal
 
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/scansnap-api .
+RUN CGO_ENABLED=0 GOOS="${TARGETOS}" GOARCH="${TARGETARCH}" go build -trimpath -ldflags="-s -w" -o /out/scansnap-api .
 
 FROM debian:trixie-slim AS runtime
 RUN apt-get update && apt-get install -y --no-install-recommends \

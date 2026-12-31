@@ -100,6 +100,8 @@ GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o sca
 
 ## Docker で起動
 
+### ローカルビルド
+
 ```bash
 docker compose up -d --build
 curl http://127.0.0.1:8090/health
@@ -109,5 +111,18 @@ curl -X POST http://127.0.0.1:8090/scan \
   -d '{"source":"auto","paper_size":"A4","format":"pdf"}' \
   -o scan.pdf
 ```
+
+### GHCR イメージでデプロイ
+
+`main` ブランチへの push または `v*` タグの push で、[.github/workflows/docker-publish.yml](.github/workflows/docker-publish.yml) がテスト実行後にマルチアーキテクチャ（`linux/amd64`, `linux/arm64`）イメージを GHCR へ push します。
+
+```bash
+# 例: タグ v0.1.0 を push した場合（semver タグ 0.1.0 が付与されます）
+SCANNER_API_IMAGE=ghcr.io/<owner>/<repo>:0.1.0 docker compose pull
+SCANNER_API_IMAGE=ghcr.io/<owner>/<repo>:0.1.0 docker compose up -d --no-build
+```
+
+- イメージが Private の場合は、サーバー側で `read:packages` 権限のトークンを使って事前に `docker login ghcr.io` してください（Package Settings で Public に変更すれば認証不要で pull できます）。
+- Ansible 連携時は、サーバー上に `compose.yml`（と `.env`）だけを配置して `pull` → `up -d --no-build` するだけでデプロイできます（ソースの clone やサーバー上のビルドは不要）。
 
 > コンテナ内の `/etc/sane.d/dll.conf` は `fujitsu` のみに設定しています（他のバックエンドを使いたい場合は `/etc/sane.d/dll.conf` をボリュームマウントして上書きしてください）。また `compose.yml` の `healthcheck` ポートは既定の `8090` 固定のため、`LISTEN_ADDR` のポートを変更する場合は合わせて更新してください。
